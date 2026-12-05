@@ -7,24 +7,25 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 
 def get_gmail_service():
+    project_dir = Path(__file__).resolve().parent
     creds = None
 
     #the what access do you want screen
     SCOPES = ['https://www.googleapis.com/auth/gmail.readonly']
 
-    if Path("token.json").exists():
-        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
+    if (project_dir / "token.json").exists():
+        creds = Credentials.from_authorized_user_file(str(project_dir / "token.json"), SCOPES)
 
     #refresh or auth if needed
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
-            flow = InstalledAppFlow.from_client_secrets_file("credentials.json", SCOPES)
+            flow = InstalledAppFlow.from_client_secrets_file(str(project_dir / "credentials.json"), SCOPES)
             creds = flow.run_local_server(port=0)
 
         #save newly auth or refresehed
-        with open("token.json", "w") as token_file:
+        with open(project_dir / "token.json", "w") as token_file:
             token_file.write(creds.to_json())
 
     service = build("gmail", "v1", credentials=creds)
@@ -39,15 +40,15 @@ def fetch_email(service, message_id):
         metadataHeaders=["From", "Subject"]
     ).execute()
 
-    headers = email_data["payload"]["headers"]
+    headers = email_data.get("payload", {}).get("headers", [])
 
     sender = ""
     subject = ""
 
     for header in headers:
-        if header["name"] == "From":
+        if header["name"].lower() == "from":
             sender = header["value"]
-        elif header["name"] == "Subject":
+        elif header["name"].lower() == "subject":
             subject = header["value"]
 
     snippet = email_data.get("snippet", "")

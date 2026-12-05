@@ -1,6 +1,18 @@
 import pandas as pd
 
-df = pd.read_csv('emails.csv')
+from pathlib import Path
+import json
+import joblib
+
+project_dir = Path(__file__).resolve().parent
+df = pd.read_csv(project_dir / "combined_emails-341.csv", dtype={"group_id": str})
+required = ["sender", "subject", "snippet", "label", "group_id"]
+if not set(required).issubset(df.columns):
+    raise ValueError("Dataset is missing required columns")
+if df["group_id"].isna().any() or not df["label"].isin([0, 1]).all():
+    raise ValueError("Dataset contains invalid groups or labels")
+df[["sender", "subject", "snippet"]] = df[["sender", "subject", "snippet"]].fillna("")
+groups = df["group_id"]
 
 print(df.head())
 print(df["label"].value_counts())
@@ -9,9 +21,14 @@ print(df["label"].value_counts())
 X = df[["sender", "subject", "snippet"]]
 y = df["label"]
 
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedGroupKFold
 
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+splitter = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+train_indices, test_indices = next(splitter.split(X, y, groups))
+X_train, X_test = X.iloc[train_indices], X.iloc[test_indices]
+y_train, y_test = y.iloc[train_indices], y.iloc[test_indices]
+groups_train, groups_test = groups.iloc[train_indices], groups.iloc[test_indices]
+assert set(groups_train).isdisjoint(groups_test)
 
 print(X_train.shape)
 print(X_test.shape)
@@ -94,19 +111,20 @@ pipeline = Pipeline([
 ])
 
 #stratified
-from sklearn.model_selection import StratifiedKFold
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+for fold_train, fold_test in cv.split(X_train, y_train, groups_train):
+    assert set(groups_train.iloc[fold_train]).isdisjoint(groups_train.iloc[fold_test])
 
 from sklearn.model_selection import cross_validate
 
-scores = cross_validate(pipeline, X_train, y_train, cv=cv, scoring=["accuracy", "precision", "recall"])
+scores = cross_validate(pipeline, X_train, y_train, groups=groups_train, cv=cv, scoring=["accuracy", "precision", "recall"])
 print("Precision:", scores["test_precision"])
 print("Recall:", scores["test_recall"])
 print("Accuracy:", scores["test_accuracy"])
 
 from sklearn.model_selection import cross_val_predict
 cv_predictions = cross_val_predict(
-    pipeline, X_train, y_train, cv=cv
+    pipeline, X_train, y_train, groups=groups_train, cv=cv
 )
 
 false_positives = X_train[
@@ -114,3 +132,27 @@ false_positives = X_train[
 ]
 
 print(false_positives.to_string(index=False))
+from sklearn.metrics import precision_score, recall_score
+
+artifacts_dir = project_dir / "artifacts"
+artifacts_dir.mkdir(exist_ok=True)
+metrics = {
+    "rows": len(df),
+    "training_rows": len(X_train),
+    "test_rows": len(X_test),
+    "threshold": 0.5,
+    "test_accuracy": accuracy_score(y_test, y_pred),
+    "test_precision": precision_score(y_test, y_pred, zero_division=0),
+    "test_recall": recall_score(y_test, y_pred, zero_division=0),
+    "confusion_matrix": confusion_matrix(y_test, y_pred, labels=[0, 1]).tolist(),
+    "cv": {key: values.tolist() for key, values in scores.items() if key.startswith("test_")},
+    "unknown_thread_rows": int(df["thread_id"].isna().sum()),
+}
+(artifacts_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
+test_results = results.copy()
+test_results["predicted"] = y_pred
+test_results.to_csv(artifacts_dir / "test_predictions.csv", index=False)
+pipeline.fit(X, y)
+joblib.dump(pipeline, artifacts_dir / "news_classifier.joblib")
+print("Saved full-data pipeline:", artifacts_dir / "news_classifier.joblib")
+print(json.dumps(metrics, indent=2))

@@ -4,3 +4,5 @@ token.json
 __pycache__/
 *.csv
 .DS_Store
+venv/
+artifacts/
