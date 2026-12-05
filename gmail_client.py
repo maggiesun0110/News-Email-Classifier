@@ -5,30 +5,44 @@ from googleapiclient.discovery import build
 from pathlib import Path
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
+from google.auth.exceptions import RefreshError
+import httplib2
+import google_auth_httplib2
 
-def get_gmail_service():
+def get_gmail_service(modify=False, allow_interactive=True):
     project_dir = Path(__file__).resolve().parent
     creds = None
 
     #the what access do you want screen
-    SCOPES = ['https://www.googleapis.com/auth/gmail.readonly']
+    SCOPES = ["https://www.googleapis.com/auth/gmail.modify" if modify else "https://www.googleapis.com/auth/gmail.readonly"]
+    token_path = project_dir / ("token_modify.json" if modify else "token.json")
 
-    if (project_dir / "token.json").exists():
-        creds = Credentials.from_authorized_user_file(str(project_dir / "token.json"), SCOPES)
+    if token_path.exists():
+        creds = Credentials.from_authorized_user_file(str(token_path))
+        if not creds.has_scopes(SCOPES):
+            creds = None
 
     #refresh or auth if needed
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
+            print("Refreshing Gmail authorization...", flush=True)
+            try:
+                creds.refresh(Request())
+            except RefreshError:
+                creds = None
+        if not creds or not creds.valid:
+            if not allow_interactive:
+                raise RuntimeError("Gmail authorization expired. Run preview_inbox.py --limit 1 --apply-label interactively to sign in again.")
+            print("Opening browser for Gmail authorization...", flush=True)
             flow = InstalledAppFlow.from_client_secrets_file(str(project_dir / "credentials.json"), SCOPES)
-            creds = flow.run_local_server(port=0)
+            creds = flow.run_local_server(port=0, timeout_seconds=120)
 
         #save newly auth or refresehed
-        with open(project_dir / "token.json", "w") as token_file:
+        with open(token_path, "w") as token_file:
             token_file.write(creds.to_json())
 
-    service = build("gmail", "v1", credentials=creds)
+    http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=30))
+    service = build("gmail", "v1", http=http, cache_discovery=False)
     return service
 
 def fetch_email(service, message_id):
